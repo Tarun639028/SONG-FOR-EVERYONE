@@ -6,7 +6,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-const jamendoClientId = 'YOUR_CLIENT_ID';
+const jamendoClientId = 'a50f4338';
 const genres = ['trending', 'pop', 'rock', 'lofi', 'electronic', 'hiphop', 'jazz'];
 
 final player = AudioPlayer();
