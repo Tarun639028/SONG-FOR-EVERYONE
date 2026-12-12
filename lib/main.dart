@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
@@ -5,16 +6,24 @@ import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:youtube_player_iframe/youtube_player_iframe.dart' as yt;
 
 const jamendoClientId = 'a50f4338';
+const ytKey = String.fromEnvironment('YT_KEY');
 
+// YouTube chips (latest hits, no download)
+const ytChips = {
+  'Latest India': 'chart',
+  'New Hindi': 'hindi',
+  'New Punjabi': 'punjabi',
+  'New Haryanvi': 'haryanvi',
+  'New Bhojpuri': 'bhojpuri',
+};
+
+// Jamendo chips (free music, download allowed)
 const categories = {
-  'Trending': 'order=popularity_week',
-  'New': 'order=releasedate_desc',
-  'Hindi': 'search=hindi&order=popularity_total',
-  'Punjabi': 'search=punjabi&order=popularity_total',
-  'Haryanvi': 'search=haryanvi&order=popularity_total',
-  'Bhojpuri': 'search=bhojpuri&order=popularity_total',
+  'Indie New': 'order=releasedate_desc',
+  'Indie Trending': 'order=popularity_week',
   'Pop': 'tags=pop&order=popularity_week',
   'Lofi': 'tags=lofi&order=popularity_week',
 };
@@ -44,6 +53,11 @@ class Song {
       };
 }
 
+class YtVideo {
+  final String id, title, channel, thumb;
+  YtVideo(this.id, this.title, this.channel, this.thumb);
+}
+
 // ---------- Data ----------
 Future<List<Song>> fetchSongs(String params) async {
   final uri = Uri.parse('https://api.jamendo.com/v3.0/tracks/'
@@ -55,6 +69,56 @@ Future<List<Song>> fetchSongs(String params) async {
     throw Exception(body['headers']['error_message']);
   }
   return (body['results'] as List).map((e) => Song.fromApi(e)).toList();
+}
+
+String _clean(String s) => s
+    .replaceAll('&amp;', '&')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&quot;', '"');
+
+Future<List<YtVideo>> fetchYt(String mode) async {
+  if (ytKey.isEmpty) {
+    throw Exception('YouTube key nahi mili (GitHub secret YT_KEY check karo)');
+  }
+  final Uri uri;
+  if (mode == 'chart') {
+    uri = Uri.https('www.googleapis.com', '/youtube/v3/videos', {
+      'part': 'snippet,status',
+      'chart': 'mostPopular',
+      'regionCode': 'IN',
+      'videoCategoryId': '10',
+      'maxResults': '40',
+      'key': ytKey,
+    });
+  } else {
+    final after = DateTime.now()
+        .toUtc()
+        .subtract(const Duration(days: 45))
+        .toIso8601String();
+    uri = Uri.https('www.googleapis.com', '/youtube/v3/search', {
+      'part': 'snippet',
+      'type': 'video',
+      'videoCategoryId': '10',
+      'videoEmbeddable': 'true',
+      'regionCode': 'IN',
+      'order': 'viewCount',
+      'publishedAfter': after,
+      'q': 'new $mode song',
+      'maxResults': '30',
+      'key': ytKey,
+    });
+  }
+  final body = jsonDecode((await http.get(uri)).body);
+  if (body['error'] != null) throw Exception(body['error']['message']);
+  final out = <YtVideo>[];
+  for (final e in (body['items'] as List)) {
+    if (e['status'] != null && e['status']['embeddable'] == false) continue;
+    final id = e['id'] is String ? e['id'] : e['id']['videoId'];
+    final sn = e['snippet'];
+    out.add(YtVideo(id, _clean(sn['title']), _clean(sn['channelTitle']),
+        sn['thumbnails']?['medium']?['url'] ?? ''));
+  }
+  return out;
 }
 
 Future<List<Song>> loadDownloads() async {
@@ -138,7 +202,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await loadDownloads();
   player.processingStateStream.listen((st) {
-    if (st == ProcessingState.completed) nextSong(); // auto next
+    if (st == ProcessingState.completed) nextSong();
   });
   runApp(const MusicApp());
 }
@@ -199,7 +263,7 @@ class _RootState extends State<Root> {
   }
 }
 
-// ---------- Home feed ----------
+// ---------- Home ----------
 class HomeTab extends StatefulWidget {
   const HomeTab({super.key});
   @override
@@ -207,37 +271,43 @@ class HomeTab extends StatefulWidget {
 }
 
 class _HomeTabState extends State<HomeTab> {
-  String cat = 'Trending';
+  String cat = 'Latest India';
   late Future<List<Song>> future = fetchSongs(categories[cat]!);
 
   @override
   Widget build(BuildContext context) {
     final top = MediaQuery.of(context).padding.top + 56;
+    final isYt = ytChips.containsKey(cat);
     return Stack(
       children: [
         Positioned.fill(
-          child: FutureBuilder<List<Song>>(
-            future: future,
-            builder: (context, snap) {
-              if (snap.connectionState != ConnectionState.done) {
-                return const Center(child: CircularProgressIndicator());
-              }
-              if (snap.hasError) {
-                return Center(
-                    child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Text('Error: ${snap.error}'),
-                ));
-              }
-              final songs = snap.data ?? [];
-              if (songs.isEmpty) {
-                return const Center(
-                    child: Text('Is category mein abhi gaane nahi mile'));
-              }
-              return FeedPage(
-                  key: ValueKey(cat), songs: songs, autoStart: true, topPad: top);
-            },
-          ),
+          child: isYt
+              ? YtFeed(key: ValueKey(cat), mode: ytChips[cat]!, topPad: top)
+              : FutureBuilder<List<Song>>(
+                  future: future,
+                  builder: (context, snap) {
+                    if (snap.connectionState != ConnectionState.done) {
+                      return const Center(child: CircularProgressIndicator());
+                    }
+                    if (snap.hasError) {
+                      return Center(
+                          child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Text('Error: ${snap.error}'),
+                      ));
+                    }
+                    final songs = snap.data ?? [];
+                    if (songs.isEmpty) {
+                      return const Center(
+                          child: Text('Is category mein abhi gaane nahi mile'));
+                    }
+                    return FeedPage(
+                        key: ValueKey(cat),
+                        songs: songs,
+                        autoStart: true,
+                        topPad: top);
+                  },
+                ),
         ),
         Positioned(
           top: 0,
@@ -252,7 +322,7 @@ class _HomeTabState extends State<HomeTab> {
                 child: ListView(
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.symmetric(horizontal: 8),
-                  children: categories.keys
+                  children: [...ytChips.keys, ...categories.keys]
                       .map((c) => Padding(
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 4, vertical: 8),
@@ -261,7 +331,9 @@ class _HomeTabState extends State<HomeTab> {
                               selected: c == cat,
                               onSelected: (_) => setState(() {
                                 cat = c;
-                                future = fetchSongs(categories[c]!);
+                                if (!ytChips.containsKey(c)) {
+                                  future = fetchSongs(categories[c]!);
+                                }
                               }),
                             ),
                           ))
@@ -276,6 +348,130 @@ class _HomeTabState extends State<HomeTab> {
   }
 }
 
+// ---------- YouTube feed ----------
+class YtFeed extends StatefulWidget {
+  final String mode;
+  final double topPad;
+  const YtFeed({super.key, required this.mode, required this.topPad});
+  @override
+  State<YtFeed> createState() => _YtFeedState();
+}
+
+class _YtFeedState extends State<YtFeed> {
+  yt.YoutubePlayerController? ctrl;
+  StreamSubscription? sub;
+  List<YtVideo> vids = [];
+  int cur = 0;
+  String? err;
+  bool loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    player.pause();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final v = await fetchYt(widget.mode);
+      if (!mounted) return;
+      if (v.isEmpty) {
+        setState(() {
+          loading = false;
+          err = 'Koi gaana nahi mila';
+        });
+        return;
+      }
+      final c = yt.YoutubePlayerController.fromVideoId(
+        videoId: v[0].id,
+        autoPlay: true,
+        params: const yt.YoutubePlayerParams(showFullscreenButton: true),
+      );
+      sub = c.listen((val) {
+        if (val.playerState == yt.PlayerState.ended) _next();
+      });
+      setState(() {
+        vids = v;
+        ctrl = c;
+        loading = false;
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          loading = false;
+          err = '$e';
+        });
+      }
+    }
+  }
+
+  void _play(int i) {
+    setState(() => cur = i);
+    ctrl?.loadVideoById(videoId: vids[i].id);
+  }
+
+  void _next() {
+    if (cur + 1 < vids.length) _play(cur + 1);
+  }
+
+  @override
+  void dispose() {
+    sub?.cancel();
+    ctrl?.close();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (loading) return const Center(child: CircularProgressIndicator());
+    if (err != null || ctrl == null) {
+      return Center(
+          child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Text('Error: $err'),
+      ));
+    }
+    return Padding(
+      padding: EdgeInsets.only(top: widget.topPad),
+      child: Column(
+        children: [
+          yt.YoutubePlayer(controller: ctrl!, aspectRatio: 16 / 9),
+          const Padding(
+            padding: EdgeInsets.all(8),
+            child: Text('YouTube se chal raha hai (download nahi hota)',
+                style: TextStyle(color: Colors.white54, fontSize: 12)),
+          ),
+          Expanded(
+            child: ListView.builder(
+              itemCount: vids.length,
+              itemBuilder: (_, i) {
+                final v = vids[i];
+                return ListTile(
+                  selected: i == cur,
+                  leading: v.thumb.isEmpty
+                      ? const Icon(Icons.music_note)
+                      : Image.network(v.thumb,
+                          width: 80,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) =>
+                              const Icon(Icons.music_note)),
+                  title: Text(v.title,
+                      maxLines: 2, overflow: TextOverflow.ellipsis),
+                  subtitle: Text(v.channel,
+                      maxLines: 1, overflow: TextOverflow.ellipsis),
+                  onTap: () => _play(i),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ---------- Jamendo feed ----------
 class FeedPage extends StatefulWidget {
   final List<Song> songs;
   final int start;
@@ -496,11 +692,11 @@ class _SeekBarState extends State<SeekBar> {
           stream: player.positionStream,
           builder: (_, ps) {
             final pos = ps.data ?? Duration.zero;
-            final hi = dur.inMilliseconds > 0
-                ? dur.inMilliseconds.toDouble()
-                : 1.0;
-            final value =
-                (_drag ?? pos.inMilliseconds.toDouble()).clamp(0.0, hi).toDouble();
+            final hi =
+                dur.inMilliseconds > 0 ? dur.inMilliseconds.toDouble() : 1.0;
+            final value = (_drag ?? pos.inMilliseconds.toDouble())
+                .clamp(0.0, hi)
+                .toDouble();
             return Column(
               children: [
                 Slider(
@@ -670,7 +866,7 @@ class DownloadsTab extends StatelessWidget {
   }
 }
 
-// ---------- Mini player (Search/Downloads tabs) ----------
+// ---------- Mini player ----------
 class MiniBar extends StatelessWidget {
   const MiniBar({super.key});
   @override
