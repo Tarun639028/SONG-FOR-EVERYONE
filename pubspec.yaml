@@ -13,7 +13,8 @@ dependencies:
   just_audio: ^0.9.38
   path_provider: ^2.1.3
   shared_preferences: ^2.2.3
-  youtube_player_iframe: ^5.1.0
+  youtube_player_iframe: ^6.0.2
+  url_launcher: ^6.3.0
 
 flutter:
   uses-material-design: true
