@@ -639,4 +639,376 @@ class _FeedPageState extends State<FeedPage> {
     return PageView.builder(
       controller: ctrl,
       scrollDirection: Axis.vertical,
-      itemCoun
+      itemCount: widget.songs.length,
+      onPageChanged: (i) {
+        if (identical(queue.value, widget.songs) && queueIndex.value == i) {
+          return;
+        }
+        playQueue(widget.songs, i);
+      },
+      itemBuilder: (_, i) => Padding(
+        padding: EdgeInsets.only(top: widget.topPad),
+        child: SongCard(
+          song: widget.songs[i],
+          songs: widget.songs,
+          i: i,
+          onPrev: () => _go(i - 1),
+          onNext: () => _go(i + 1),
+        ),
+      ),
+    );
+  }
+}
+
+class SongCard extends StatelessWidget {
+  final Song song;
+  final List<Song> songs;
+  final int i;
+  final VoidCallback onPrev, onNext;
+  const SongCard(
+      {super.key,
+      required this.song,
+      required this.songs,
+      required this.i,
+      required this.onPrev,
+      required this.onNext});
+
+  @override
+  Widget build(BuildContext context) {
+    final placeholder = Container(
+      color: Colors.grey.shade800,
+      child: const Icon(Icons.music_note, size: 80),
+    );
+    return ValueListenableBuilder<Song?>(
+      valueListenable: current,
+      builder: (_, cur, __) {
+        final active = cur?.id == song.id;
+        return Column(
+          children: [
+            Expanded(
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(16),
+                    child: AspectRatio(
+                      aspectRatio: 1,
+                      child: song.image.isEmpty
+                          ? placeholder
+                          : Image.network(song.image,
+                              fit: BoxFit.cover,
+                              errorBuilder: (_, __, ___) => placeholder),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: Text(song.name,
+                  maxLines: 2,
+                  textAlign: TextAlign.center,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context)
+                      .textTheme
+                      .titleLarge
+                      ?.copyWith(fontWeight: FontWeight.bold)),
+            ),
+            const SizedBox(height: 4),
+            Text(song.artist, style: const TextStyle(color: Colors.white70)),
+            const SizedBox(height: 8),
+            SeekBar(active: active),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                ValueListenableBuilder<int>(
+                  valueListenable: downloadsVersion,
+                  builder: (_, __, ___) => IconButton(
+                    icon: Icon(localPaths.containsKey(song.id)
+                        ? Icons.download_done
+                        : Icons.download),
+                    onPressed: () => doDownload(context, song),
+                  ),
+                ),
+                IconButton(
+                    iconSize: 40,
+                    icon: const Icon(Icons.skip_previous),
+                    onPressed: onPrev),
+                StreamBuilder<PlayerState>(
+                  stream: player.playerStateStream,
+                  builder: (_, snap) {
+                    final playing = (snap.data?.playing ?? false) && active;
+                    return IconButton(
+                      iconSize: 64,
+                      icon: Icon(playing
+                          ? Icons.pause_circle_filled
+                          : Icons.play_circle_filled),
+                      onPressed: () {
+                        if (!active) {
+                          playQueue(songs, i);
+                        } else if (player.playing) {
+                          player.pause();
+                        } else {
+                          player.play();
+                        }
+                      },
+                    );
+                  },
+                ),
+                IconButton(
+                    iconSize: 40,
+                    icon: const Icon(Icons.skip_next),
+                    onPressed: onNext),
+                const SizedBox(width: 48),
+              ],
+            ),
+            const Padding(
+              padding: EdgeInsets.only(top: 4, bottom: 12),
+              child: Text('Swipe up for next song',
+                  style: TextStyle(color: Colors.white38, fontSize: 12)),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class SeekBar extends StatefulWidget {
+  final bool active;
+  const SeekBar({super.key, required this.active});
+  @override
+  State<SeekBar> createState() => _SeekBarState();
+}
+
+class _SeekBarState extends State<SeekBar> {
+  double? _drag;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!widget.active) {
+      return Column(children: const [
+        Slider(value: 0, onChanged: null),
+        Padding(
+          padding: EdgeInsets.symmetric(horizontal: 24),
+          child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [Text('0:00'), Text('--:--')]),
+        ),
+      ]);
+    }
+    return StreamBuilder<Duration?>(
+      stream: player.durationStream,
+      builder: (_, ds) {
+        final dur = ds.data ?? Duration.zero;
+        return StreamBuilder<Duration>(
+          stream: player.positionStream,
+          builder: (_, ps) {
+            final pos = ps.data ?? Duration.zero;
+            final hi =
+                dur.inMilliseconds > 0 ? dur.inMilliseconds.toDouble() : 1.0;
+            final value = (_drag ?? pos.inMilliseconds.toDouble())
+                .clamp(0.0, hi)
+                .toDouble();
+            return Column(
+              children: [
+                Slider(
+                  value: value,
+                  max: hi,
+                  onChanged: dur.inMilliseconds > 0
+                      ? (v) => setState(() => _drag = v)
+                      : null,
+                  onChangeEnd: (v) {
+                    player.seek(Duration(milliseconds: v.toInt()));
+                    setState(() => _drag = null);
+                  },
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 24),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(fmt(Duration(milliseconds: value.toInt()))),
+                      Text(fmt(dur)),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+// ---------- Search ----------
+class SearchTab extends StatefulWidget {
+  const SearchTab({super.key});
+  @override
+  State<SearchTab> createState() => _SearchTabState();
+}
+
+class _SearchTabState extends State<SearchTab> {
+  final ctl = TextEditingController();
+  Future<List<Song>>? future;
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: TextField(
+              controller: ctl,
+              textInputAction: TextInputAction.search,
+              decoration: InputDecoration(
+                hintText: 'Gaana ya artist search karo',
+                prefixIcon: const Icon(Icons.search),
+                border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(30)),
+              ),
+              onSubmitted: (q) {
+                if (q.trim().isEmpty) return;
+                setState(() => future = fetchSongs(
+                    'search=${Uri.encodeQueryComponent(q.trim())}&order=relevance'));
+              },
+            ),
+          ),
+          Expanded(
+            child: future == null
+                ? const Center(child: Text('Koi bhi gaana search karo'))
+                : FutureBuilder<List<Song>>(
+                    future: future,
+                    builder: (context, snap) {
+                      if (snap.connectionState != ConnectionState.done) {
+                        return const Center(child: CircularProgressIndicator());
+                      }
+                      if (snap.hasError) {
+                        return Center(child: Text('Error: ${snap.error}'));
+                      }
+                      final songs = snap.data ?? [];
+                      if (songs.isEmpty) {
+                        return const Center(child: Text('Koi gaana nahi mila'));
+                      }
+                      return ListView.builder(
+                        itemCount: songs.length,
+                        itemBuilder: (_, i) => SongTile(
+                            song: songs[i],
+                            onTap: () => openFeed(context, songs, i)),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class SongTile extends StatelessWidget {
+  final Song song;
+  final VoidCallback onTap;
+  const SongTile({super.key, required this.song, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      leading: song.image.isEmpty
+          ? const Icon(Icons.music_note)
+          : Image.network(song.image,
+              width: 48,
+              height: 48,
+              fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => const Icon(Icons.music_note)),
+      title: Text(song.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: Text(song.artist),
+      trailing: ValueListenableBuilder<int>(
+        valueListenable: downloadsVersion,
+        builder: (_, __, ___) => IconButton(
+          icon: Icon(localPaths.containsKey(song.id)
+              ? Icons.download_done
+              : Icons.download),
+          onPressed: () => doDownload(context, song),
+        ),
+      ),
+      onTap: onTap,
+    );
+  }
+}
+
+// ---------- Downloads ----------
+class DownloadsTab extends StatelessWidget {
+  const DownloadsTab({super.key});
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(
+            padding: EdgeInsets.all(16),
+            child: Text('Downloads',
+                style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+          ),
+          Expanded(
+            child: ValueListenableBuilder<int>(
+              valueListenable: downloadsVersion,
+              builder: (_, __, ___) => FutureBuilder<List<Song>>(
+                future: loadDownloads(),
+                builder: (context, snap) {
+                  final songs = snap.data ?? [];
+                  if (songs.isEmpty) {
+                    return const Center(
+                        child: Text('Abhi koi gaana download nahi hua'));
+                  }
+                  return ListView.builder(
+                    itemCount: songs.length,
+                    itemBuilder: (_, i) => SongTile(
+                        song: songs[i],
+                        onTap: () => openFeed(context, songs, i)),
+                  );
+                },
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ---------- Mini player (Search/Downloads tabs) ----------
+class MiniBar extends StatelessWidget {
+  const MiniBar({super.key});
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<Song?>(
+      valueListenable: current,
+      builder: (_, s, __) {
+        if (s == null) return const SizedBox.shrink();
+        return Material(
+          color: Colors.grey.shade900,
+          child: ListTile(
+            dense: true,
+            title: Text(s.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+            subtitle: Text(s.artist),
+            trailing: StreamBuilder<PlayerState>(
+              stream: player.playerStateStream,
+              builder: (_, snap) {
+                final playing = snap.data?.playing ?? false;
+                return IconButton(
+                  icon: Icon(playing ? Icons.pause : Icons.play_arrow),
+                  onPressed: () => playing ? player.pause() : player.play(),
+                );
+              },
+            ),
+            onTap: () => openFeed(context, queue.value, queueIndex.value,
+                autoStart: false),
+          ),
+        );
+      },
+    );
+  }
+}
