@@ -20,7 +20,7 @@ jobs:
       - name: Add internet permission
         run: sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <application#' android/app/src/main/AndroidManifest.xml
       - run: flutter pub get
-      - run: flutter build apk --release
+      - run: flutter build apk --release --dart-define=YT_KEY=${{ secrets.YT_KEY }}
       - uses: actions/upload-artifact@v4
         with:
           name: music-app-apk
